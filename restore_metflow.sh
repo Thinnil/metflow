@@ -2555,7 +2555,7 @@ def run_openmm_energy(ctx: TrajectoryContext) -> Tuple[Dict[int, float], bool, L
     energy_dict: Dict[int, float] = {}
     u_openmm = None
     platform_name = "Unknown"
-    relax_steps = config.min_steps if config.min_steps > 0 else 25
+    relax_steps = max(0, int(config.min_steps))
 
     if os.path.exists(energy_csv):
         try:
@@ -2764,10 +2764,10 @@ def run_openmm_energy(ctx: TrajectoryContext) -> Tuple[Dict[int, float], bool, L
                     h_indexer = h_indexer[map_idx]
                 universe_heavy_info[id(u_obj)] = h_indexer
 
-        if config.min_steps > 0:
+        if relax_steps > 0:
             print(f"  -> Relaxing hydrogens and evaluating energy ({relax_steps} steps per frame, heavy atoms frozen)...")
         else:
-            print(f"  -> Evaluating potential energy with hydrogen clash-relief ({relax_steps} steps per frame, heavy atoms frozen)...")
+            print("  -> Evaluating single-point potential energy (0 minimization steps)...")
 
         log_methodology(
             ctx,
@@ -2813,7 +2813,8 @@ def run_openmm_energy(ctx: TrajectoryContext) -> Tuple[Dict[int, float], bool, L
 
             try:
                 simulation.context.setPositions(current_full_pos * unit.nanometers)
-                simulation.minimizeEnergy(maxIterations=relax_steps)
+                if relax_steps > 0:
+                    simulation.minimizeEnergy(maxIterations=relax_steps)
                 state = simulation.context.getState(getEnergy=True)
                 energy_val = state.getPotentialEnergy().value_in_unit(unit.kilocalories_per_mole)
                 if np.isnan(energy_val) or np.isinf(energy_val):
@@ -2876,10 +2877,11 @@ def run_stage5(ctx: TrajectoryContext) -> StageResult:
             energies_kcal = [energy_dict.get(int(f), np.nan) for f in valid_frames]
             ctx.df_data["OpenMM_Energy_kcal_mol"] = energies_kcal
             valid_cnt = sum(1 for e in energies_kcal if pd.notna(e))
+            step_label = f"{relax_steps}-step Minimization" if relax_steps > 0 else "0-step Single-Point"
             log_methodology(
                 ctx,
                 f"Evaluated Thermodynamic Potential Energy (OpenMM, Amber14/OBC2, platform={platform_name}, "
-                f"{relax_steps}-step Minimization, {valid_cnt}/{len(valid_frames)} valid, unit: kcal/mol).",
+                f"{step_label}, {valid_cnt}/{len(valid_frames)} valid, unit: kcal/mol).",
             )
             print(f"✅ OpenMM Energy Evaluation complete ({valid_cnt}/{len(valid_frames)} valid frames).")
         except Exception as exc:

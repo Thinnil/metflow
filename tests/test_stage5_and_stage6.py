@@ -286,14 +286,14 @@ class TestStage5AndStage6(unittest.TestCase):
             self.assertIsNone(fake_forcefield.createSystem.call_args.kwargs.get("constraints"))
             # Heavy atom (index 0, C) was frozen; Hydrogen (index 1, H) was NOT frozen
             fake_system.setParticleMass.assert_called_once_with(0, 0.0)
-            # Check relax_steps logged as 25-step (never 0-step)
+            # With min_steps=0, minimizeEnergy is skipped and logged as 0-step Single-Point
+            fake_sim.minimizeEnergy.assert_not_called()
             meth_path = os.path.join(tmpdir, "methodology.txt")
             with open(meth_path, "r", encoding="utf-8") as f:
                 meth_txt = f.read()
-            self.assertIn("25-step Minimization", meth_txt)
-            self.assertNotIn("0-step Minimization", meth_txt)
+            self.assertIn("0-step Single-Point", meth_txt)
 
-            # Test KeyboardInterrupt handling mid-loop
+            # Test KeyboardInterrupt handling mid-loop with min_steps=25
             fake_mm.Platform.getPlatformByName.side_effect = [RuntimeError("No CUDA"), fake_platform]
             call_counter = {"n": 0}
 
@@ -304,8 +304,9 @@ class TestStage5AndStage6(unittest.TestCase):
 
             fake_sim.minimizeEnergy.side_effect = interrupt_on_third
             os.remove(os.path.join(tmpdir, "energy_checkpoint.csv"))
+            cfg2 = PipelineConfig(out_dir=tmpdir, calc_energy="true", min_steps=25)
             ctx2 = TrajectoryContext(
-                config=cfg,
+                config=cfg2,
                 out_dir=tmpdir,
                 merged_ref_path=ref_pdb,
                 merged_xtc_path=xtc_path,
