@@ -410,5 +410,21 @@ class TestStage5AndStage6(unittest.TestCase):
             self.assertIn("parseVal(d['OpenMM_Energy_kcal_mol']) !== null", html)
 
 
+    def test_generate_pmf_plots(self):
+        from metflow.stage6_visualization.plots import generate_pmf_plots
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            rng = np.random.default_rng(7)
+            df_pmf = pd.DataFrame({
+                "Dataset": ["A"] * 40 + ["B"] * 40,
+                "PCA_1 (50.0%)": np.concatenate([rng.normal(-2.0, 0.5, 40), rng.normal(2.0, 0.5, 40)]),
+                "PCA_2 (30.0%)": np.concatenate([rng.normal(0.0, 0.5, 40), rng.normal(1.0, 0.5, 40)]),
+            })
+            pmf_arts = generate_pmf_plots(df_pmf, tmpdir, bins=20)
+            self.assertTrue(any(os.path.basename(p) == "pmf_comparison_grid.png" and os.path.exists(p) for p in pmf_arts))
+            self.assertTrue(any(os.path.basename(p) == "pmf_A.png" and os.path.exists(p) for p in pmf_arts))
+            self.assertTrue(any(os.path.basename(p) == "pmf_B.png" and os.path.exists(p) for p in pmf_arts))
+
+
 if __name__ == "__main__":
     unittest.main()

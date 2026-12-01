@@ -281,6 +281,17 @@ def _run_only_dashboard(argv: Optional[List[str]] = None, base_dir: str = ".") -
     ctx_dash = TrajectoryContext(config=PipelineConfig(out_dir=out_dir_abs, only_dashboard="true"), out_dir=out_dir_abs)
     init_methodology(ctx_dash, "Dashboard Only")
     log_methodology(ctx_dash, f"Regenerated interactive dashboard: {dash_file}")
+    csv_path = os.path.join(out_dir_abs, "global_cluster_metrics.csv")
+    if os.path.exists(csv_path):
+        try:
+            import pandas as pd
+            from metflow.stage6_visualization.plots import generate_pmf_plots
+            df_dash = pd.read_csv(csv_path)
+            pmf_paths = generate_pmf_plots(df_dash, out_dir_abs)
+            if pmf_paths:
+                log_methodology(ctx_dash, "Generated per-dataset 2D PMF plots (pmf_comparison_grid.png, kcal/mol).")
+        except Exception:
+            pass
     print(f"\n✅ Dashboard generated instantly at {dash_file}")
     return 0
 
@@ -4297,6 +4308,119 @@ def generate_comparison_plots(
     return artifacts, unique_datasets, palette
 
 
+def generate_pmf_plots(
+    df: pd.DataFrame,
+    out_dir: str,
+    pc1_col_name: Optional[str] = None,
+    pc2_col_name: Optional[str] = None,
+    temp_k: float = 300.0,
+    bins: int = 50,
+) -> List[str]:
+    """Compute and plot per-dataset 2D Free Energy Surfaces (PMF: ΔG = -k_B T ln(P/P_max))."""
+    artifacts: List[str] = []
+    if pc1_col_name is None:
+        pc1_col_name = next((c for c in df.columns if c.startswith("PCA_1")), None)
+    if pc2_col_name is None:
+        pc2_col_name = next((c for c in df.columns if c.startswith("PCA_2")), None)
+    if not pc1_col_name or not pc2_col_name:
+        return artifacts
+
+    x_all = pd.to_numeric(df[pc1_col_name], errors="coerce").dropna().to_numpy(dtype=float)
+    y_all = pd.to_numeric(df[pc2_col_name], errors="coerce").dropna().to_numpy(dtype=float)
+    if len(x_all) < 20 or len(y_all) < 20:
+        return artifacts
+
+    x_span = float(x_all.max() - x_all.min())
+    y_span = float(y_all.max() - y_all.min())
+    if x_span <= 0 or y_span <= 0:
+        return artifacts
+
+    pad_x = 0.05 * x_span
+    pad_y = 0.05 * y_span
+    x_edges = np.linspace(float(x_all.min()) - pad_x, float(x_all.max()) + pad_x, bins + 1)
+    y_edges = np.linspace(float(y_all.min()) - pad_y, float(y_all.max()) + pad_y, bins + 1)
+
+    kbt = 0.0019872041 * temp_k  # kcal/(mol*K) * K
+    ds_series = df["Dataset"] if "Dataset" in df.columns else pd.Series(["Dataset"] * len(df))
+    unique_ds = list(pd.unique(ds_series))
+
+    pmf_entries: List[Tuple[str, int, np.ndarray]] = []
+    global_max_dg = 0.0
+    for ds in unique_ds:
+        sub = df[ds_series == ds]
+        sx = pd.to_numeric(sub[pc1_col_name], errors="coerce").dropna().to_numpy(dtype=float)
+        sy = pd.to_numeric(sub[pc2_col_name], errors="coerce").dropna().to_numpy(dtype=float)
+        n_sub = min(len(sx), len(sy))
+        if n_sub < 20:
+            continue
+        counts, _, _ = np.histogram2d(sx[:n_sub], sy[:n_sub], bins=[x_edges, y_edges])
+        max_c = float(counts.max())
+        if max_c <= 0:
+            continue
+        dg = np.full_like(counts, np.nan, dtype=float)
+        nz = counts > 0
+        dg[nz] = -kbt * np.log(counts[nz] / max_c)
+        local_max = float(np.nanmax(dg))
+        if local_max > global_max_dg:
+            global_max_dg = local_max
+        pmf_entries.append((str(ds), n_sub, dg))
+
+    if not pmf_entries:
+        return artifacts
+
+    vmax = max(1.0, global_max_dg)
+    cmap = plt.get_cmap("viridis_r").copy()
+    cmap.set_bad("white")
+
+    # 1. Side-by-side per-dataset PMF comparison grid on shared PC1-PC2 axes
+    n_valid = len(pmf_entries)
+    ncols = min(3, n_valid)
+    nrows = int(np.ceil(n_valid / ncols))
+    fig, axes = plt.subplots(nrows, ncols, figsize=(5.4 * ncols + 1.2, 4.6 * nrows), squeeze=False)
+    last_mesh = None
+    for idx, (ds_name, n_sub, dg) in enumerate(pmf_entries):
+        r_idx, c_idx = divmod(idx, ncols)
+        ax = axes[r_idx][c_idx]
+        last_mesh = ax.pcolormesh(x_edges, y_edges, dg.T, cmap=cmap, vmin=0.0, vmax=vmax, shading="auto")
+        ax.set_title(f"{ds_name} (n={n_sub})")
+        ax.set_xlabel(pc1_col_name)
+        ax.set_ylabel(pc2_col_name)
+        ax.grid(True, alpha=0.25)
+
+    for idx in range(n_valid, nrows * ncols):
+        r_idx, c_idx = divmod(idx, ncols)
+        axes[r_idx][c_idx].axis("off")
+
+    if last_mesh is not None:
+        fig.subplots_adjust(right=0.88, hspace=0.35, wspace=0.28)
+        cbar_ax = fig.add_axes([0.91, 0.15, 0.02, 0.7])
+        fig.colorbar(last_mesh, cax=cbar_ax, label=f"Free Energy ΔG (kcal/mol) [T={int(temp_k)} K]")
+    fig.suptitle("Per-Dataset 2D Free Energy Surfaces (PMF: ΔG = -k_B T ln(P/P_max))", fontsize=13, y=0.99)
+    grid_path = os.path.join(out_dir, "pmf_comparison_grid.png")
+    plt.savefig(grid_path, dpi=300, bbox_inches="tight")
+    plt.close(fig)
+    print(f"Saved Per-Dataset PMF Comparison Grid to {grid_path}")
+    artifacts.append(grid_path)
+
+    # 2. Individual per-dataset PMF plots (up to 12 datasets)
+    if n_valid <= 12:
+        for ds_name, n_sub, dg in pmf_entries:
+            safe_ds = "".join(ch if (ch.isalnum() or ch in ("_", "-")) else "_" for ch in ds_name)
+            fig_s, ax_s = plt.subplots(figsize=(8, 6.5))
+            mesh = ax_s.pcolormesh(x_edges, y_edges, dg.T, cmap=cmap, vmin=0.0, vmax=vmax, shading="auto")
+            fig_s.colorbar(mesh, ax=ax_s, label=f"Free Energy ΔG (kcal/mol) [T={int(temp_k)} K]")
+            ax_s.set_title(f"2D Free Energy Surface (PMF): {ds_name} (n={n_sub})")
+            ax_s.set_xlabel(pc1_col_name)
+            ax_s.set_ylabel(pc2_col_name)
+            ax_s.grid(True, alpha=0.25)
+            ind_path = os.path.join(out_dir, f"pmf_{safe_ds}.png")
+            plt.savefig(ind_path, dpi=300, bbox_inches="tight")
+            plt.close(fig_s)
+            artifacts.append(ind_path)
+
+    return artifacts
+
+
 def generate_cluster_plots(
     df: pd.DataFrame,
     out_dir: str,
@@ -4491,6 +4615,7 @@ from metflow.stage6_visualization.plots import (
     generate_cluster_plots,
     generate_comparison_plots,
     generate_pca_loadings,
+    generate_pmf_plots,
 )
 
 
@@ -4681,6 +4806,14 @@ def run_stage6(ctx: TrajectoryContext) -> StageResult:
 
     cmp_artifacts, unique_datasets, palette = generate_comparison_plots(df, out_dir)
     artifacts.extend(cmp_artifacts)
+    pmf_artifacts = generate_pmf_plots(df, out_dir)
+    artifacts.extend(pmf_artifacts)
+    if any(os.path.basename(p) == "pmf_comparison_grid.png" for p in pmf_artifacts):
+        log_methodology(
+            ctx,
+            "Generated per-dataset 2D Free Energy Surfaces (PMF: ΔG = -k_B T ln(P/P_max), "
+            "T=300 K, unit: kcal/mol) on shared PC1-PC2 grid (pmf_comparison_grid.png).",
+        )
 
     meth_path = os.path.join(out_dir, "methodology.txt")
     if config.is_only_energy:

@@ -12,6 +12,7 @@ from metflow.stage6_visualization.plots import (
     generate_cluster_plots,
     generate_comparison_plots,
     generate_pca_loadings,
+    generate_pmf_plots,
 )
 
 
@@ -202,6 +203,14 @@ def run_stage6(ctx: TrajectoryContext) -> StageResult:
 
     cmp_artifacts, unique_datasets, palette = generate_comparison_plots(df, out_dir)
     artifacts.extend(cmp_artifacts)
+    pmf_artifacts = generate_pmf_plots(df, out_dir)
+    artifacts.extend(pmf_artifacts)
+    if any(os.path.basename(p) == "pmf_comparison_grid.png" for p in pmf_artifacts):
+        log_methodology(
+            ctx,
+            "Generated per-dataset 2D Free Energy Surfaces (PMF: ΔG = -k_B T ln(P/P_max), "
+            "T=300 K, unit: kcal/mol) on shared PC1-PC2 grid (pmf_comparison_grid.png).",
+        )
 
     meth_path = os.path.join(out_dir, "methodology.txt")
     if config.is_only_energy:

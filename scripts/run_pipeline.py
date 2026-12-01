@@ -42,6 +42,17 @@ def _run_only_dashboard(argv: Optional[List[str]] = None, base_dir: str = ".") -
     ctx_dash = TrajectoryContext(config=PipelineConfig(out_dir=out_dir_abs, only_dashboard="true"), out_dir=out_dir_abs)
     init_methodology(ctx_dash, "Dashboard Only")
     log_methodology(ctx_dash, f"Regenerated interactive dashboard: {dash_file}")
+    csv_path = os.path.join(out_dir_abs, "global_cluster_metrics.csv")
+    if os.path.exists(csv_path):
+        try:
+            import pandas as pd
+            from metflow.stage6_visualization.plots import generate_pmf_plots
+            df_dash = pd.read_csv(csv_path)
+            pmf_paths = generate_pmf_plots(df_dash, out_dir_abs)
+            if pmf_paths:
+                log_methodology(ctx_dash, "Generated per-dataset 2D PMF plots (pmf_comparison_grid.png, kcal/mol).")
+        except Exception:
+            pass
     print(f"\n✅ Dashboard generated instantly at {dash_file}")
     return 0
 
